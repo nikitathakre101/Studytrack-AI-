@@ -1,0 +1,93 @@
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+# Importing dataset using function
+def load_data(filepath) :
+    df= pd.read_csv(filepath)
+    print("Data loaded")
+    return df
+
+def data_info(df):
+    print("Total datset entries : ", df.shape)
+    print("Empty columns :\n",df.isna().all())
+    print("Is there duplicate rows :",df.duplicated().any())
+    print("Is there duplicate columns :",df.T.duplicated().any())
+    return df
+
+#Cleaning dataset using function
+def clean_data(df) :
+    df=df.copy() 
+
+    df.dropna(axis=1,how='all',inplace=True) #If empty column exist,it msut be dropped
+    df.drop_duplicates(inplace=True)#Remove duplicate rows
+    df = df.loc[:, ~df.T.duplicated()]#Remove duplicate columns
+
+    #Replace null values with mean 
+    #1 Identify different types of datatypes in dataset
+    num_cols = df.select_dtypes(include=['int64', 'float64']).columns #take all values
+    bool_cols = [col for col in num_cols if df[col].nunique() <= 2] #take only boolean valued columns
+    num_cols = [col for col in num_cols if col not in bool_cols]  # remove columns that are included in bool_cols
+    print("Numerical Columns:", num_cols)
+    print("Boolean Columns:", bool_cols)
+
+    #2 Replacing Numerical null values with mean and booolean with mode
+    for col in bool_cols:
+        df[col] = df[col].fillna(df[col].mode()[0]) #For boolean values
+
+    for col in num_cols:
+        df[col] = df[col].fillna(df[col].mean())  #For numerical values replace with mean 
+
+    #3 Replacing 0 values of final grade bcz it cannot be 0 anyway
+    df['final_grade'] = df['final_grade'].replace(0, np.nan)
+    df['final_grade'] = df['final_grade'].fillna(df['final_grade'].mean())
+
+    return df
+
+def eda(df):
+    print("\nBasic Dataset Info:")
+    print(df.info())
+    print("\nDescriptive Statistics:\n", df.describe())
+    print("\nChecking Missing Values:\n", df.isnull().sum())
+    print("\nCorrelation Matrix:\n", df.corr(numeric_only=True))
+
+    # NumPy insights
+    study = np.array(df['study_hours_per_week'])
+    attendance = np.array(df['attendance_percentage'])
+    cov = np.cov(study, attendance)[0, 1] 
+    print(f"\nCovariance (StudyHours vs Attendance): {cov:.2f}")
+    return df
+
+def visualize(df) :
+    x=np.array(df['study_hours_per_week'])
+    y=np.array(df['final_grade'])
+    
+    plt.scatter(x, y)
+    plt.title("Study Hours vs Final Grade")
+    plt.xlabel("Study Hours")
+    plt.ylabel("Final Grade")
+    plt.show()
+
+    sns.displot(x,kind='kde')
+    plt.title("Distribution of Study Hours")
+    plt.show()
+    return df
+
+def main() :
+    df=load_data('student_study_habits.csv')
+    data_info(df)
+    df=clean_data(df)
+    print("After cleaning dataset :\n")
+    data_info(df)
+    print("Exploratory Data Analysis:\n")
+    eda(df)
+    print("Visualizing data")
+    visualize(df)
+
+    #Saving cleaned dataset
+    df.to_csv('N:\ISI6.0\cleaned_data.csv', index=False)
+    print("\nCleaned data saved to 'cleaned.xlsx'")
+    
+if __name__=="__main__" :
+    main()
