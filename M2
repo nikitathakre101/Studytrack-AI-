@@ -1,0 +1,206 @@
+//TRAINING
+import pandas as pd
+import numpy as np
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LinearRegression
+from sklearn.metrics import mean_squared_error, r2_score
+
+def train_model(df):
+
+    df = df.copy()   # use the DataFrame directly
+
+    # Select features (all except final_grade)
+    feature_cols = [
+        'study_hours_per_week',
+        'sleep_hours_per_day',
+        'attendance_percentage',
+        'assignments_completed',
+        'internet_access_Yes',
+        'part_time_job_Yes',
+        'extracurricular_Yes'
+    ]
+    
+    X = df[feature_cols]
+    y = df['final_grade']
+
+    # Split dataset
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=42
+    )
+
+    # Scale numerical features
+    scaler = StandardScaler()
+    X_train_scaled = scaler.fit_transform(X_train)
+    X_test_scaled = scaler.transform(X_test)
+
+    # Train Linear Regression Model
+    model = LinearRegression()
+    model.fit(X_train_scaled, y_train)
+
+    # Predict & evaluate
+    y_pred = model.predict(X_test_scaled)
+    mse = mean_squared_error(y_test, y_pred)
+    r2 = r2_score(y_test, y_pred)
+
+    print("Model Training Completed!")
+    print("Mean Squared Error:", mse)
+    print("R² Score:", r2)
+
+    return model, scaler
+
+def predict_from_csv(model, scaler, input_csv_path, output_csv_path):
+
+    # Load new student data
+    new_df = pd.read_csv(input_csv_path)
+
+    # Features must be in SAME ORDER as during training
+    features = [
+        'study_hours_per_week',
+        'sleep_hours_per_day',
+        'attendance_percentage',
+        'assignments_completed',
+        'internet_access_Yes',
+        'part_time_job_Yes',
+        'extracurricular_Yes'
+    ]
+
+    X_new = new_df[features]
+    X_new_scaled = scaler.transform(X_new)
+
+    # Predict final grades
+    new_df["predicted_final_grade"] = model.predict(X_new_scaled)
+
+    # Save output file
+    new_df.to_csv(output_csv_path, index=False)
+
+    print(f"Predictions saved to: {output_csv_path}")
+
+    return new_df
+
+def main():
+    df = pd.read_csv("cleaned_data.csv")
+    model, scaler = train_model(df)
+
+    # Batch prediction
+    predict_from_csv(
+        model,
+        scaler,
+        input_csv_path="new_students.csv",
+        output_csv_path="predicted_new_students.csv"
+    )
+
+if __name__ == "__main__":
+    main()
+
+
+//CLUSTERING
+from cleaning_eda import load_data
+from sklearn.cluster import KMeans
+from sklearn.preprocessing import StandardScaler
+
+
+def cluster_data(df):
+    df = df.copy()
+
+    # Features for clustering (given as fractional values and final grade)
+    features = ['study_hours_per_week', 'sleep_hours_per_day', 'attendance_percentage', 
+                'assignments_completed', 'predicted_final_grade']
+
+    # Extract features and scale them for better clustering
+    X = df[features]
+    
+    scaler = StandardScaler()
+    X_scaled = scaler.fit_transform(X)
+
+    # KMeans clustering with 4 clusters
+    kmeans = KMeans(n_clusters=4, random_state=42)
+    df['cluster'] = kmeans.fit_predict(X_scaled)
+
+    # Map cluster numbers to performance labels based on average final grade in cluster
+    cluster_means = df.groupby('cluster')['predicted_final_grade'].mean().sort_values(ascending=False)
+    performance_labels = ['high performer', 'good performer', 'average performer', 'need improvement']
+
+    cluster_label_map = {}
+    for i, cluster_num in enumerate(cluster_means.index):
+        cluster_label_map[cluster_num] = performance_labels[i]
+
+    # Assign performance label to each row
+    df['performance_label'] = df['cluster'].map(cluster_label_map)
+
+    print("Clusters assigned with performance labels:")
+    print(df[['cluster', 'performance_label']].value_counts())
+    return df
+
+def main() :
+    df=load_data('predicted_new_students.csv')
+    df_clustered=cluster_data(df)
+
+    df_clustered.to_csv('N:\\ISI6.0\\clustered_data.csv', index=False)
+
+if __name__ == "__main__":
+    main()
+
+//RECOMMENDATION
+import pandas as pd
+
+def generate_recommendations(performance_label):
+    """
+    Returns a personalized recommendation based on the performance cluster.
+    """
+    recommendations = {
+        "high performer": (
+            "Excellent work! Maintain consistency. "
+            "Consider taking advanced courses, participating in competitions, "
+            "and exploring leadership opportunities."
+        ),
+        "good performer": (
+            "Great performance! Try to improve study hours slightly, "
+            "revise regularly, and practice extra assignments "
+            "to push yourself into the top tier."
+        ),
+        "average performer": (
+            "You are on the right track. Improve attendance, follow a fixed study schedule, "
+            "and focus on completing all assignments. Seek mentorship when needed."
+        ),
+        "need improvement": (
+            "Focus on building strong study habits. Reduce distractions, "
+            "increase study hours gradually, maintain good sleep, and seek academic help "
+            "or tutoring. Consistency is key."
+        )
+    }
+
+    return recommendations.get(performance_label, "No recommendation available.")
+
+
+def apply_recommendations(input_csv_path, output_csv_path):
+    """
+    Loads clustered data, assigns recommendations to each student,
+    and saves a new CSV file with recommendation text.
+    """
+    df = pd.read_csv(input_csv_path)
+    
+    # Ensure performance_label column exists
+    if "performance_label" not in df.columns:
+        raise ValueError("performance_label column missing in input CSV.")
+    
+    # Apply recommendation for each row
+    df["recommendation"] = df["performance_label"].apply(generate_recommendations)
+    
+    # Save output
+    df.to_csv(output_csv_path, index=False)
+    print(f"Recommendations saved to: {output_csv_path}")
+    
+    return df
+
+
+def main():
+    # Input: clustered data file
+    input_csv = "clustered_data.csv"
+    output_csv = "recommended_students.csv"
+
+    df_with_recommendations = apply_recommendations(input_csv, output_csv)
+
+
+if __name__ == "__main__":
+    main()
