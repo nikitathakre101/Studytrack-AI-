@@ -1,0 +1,491 @@
+# ================================
+# StudyTrack – AI Based Student Study Habit Recommender
+# FULL VERSION: Login + Register + Enhanced UI + Training + Prediction + RECOMMENDATION
+# ================================
+
+import streamlit as st
+import pandas as pd
+import numpy as np
+import sqlite3
+import hashlib
+import joblib
+import io
+import plotly.express as px
+
+from sklearn.cluster import KMeans
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LinearRegression
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import mean_squared_error, r2_score
+
+# ---------------- CONFIG ----------------
+MODEL_FILE = "model.pkl"
+SCALER_FILE = "scaler.pkl"
+CONFIG_FILE = "model_config.pkl"
+DB_FILE = "users.db"
+RECOMMENDED_OUTPUT = "recommended_students.csv"
+
+st.set_page_config(page_title="StudyTrack", layout="wide")
+
+# ---------------- UI THEME ----------------
+st.markdown("""
+<style>
+body { background-color:#f8fafc; }
+.card {
+    background:linear-gradient(135deg,#ffffff,#f1f5f9);
+    padding:18px;
+    border-radius:16px;
+    box-shadow:0 10px 25px rgba(0,0,0,0.08);
+    text-align:center;
+}
+.stat { font-size:26px; font-weight:700; color:#2563eb; }
+.title { font-weight:700; color:#0f172a; }
+.sub { color:#475569; font-size:14px; }
+.sidebar-title { font-size:18px; font-weight:700; }
+</style>
+""", unsafe_allow_html=True)
+
+# ---------------- DATABASE ----------------
+def init_db():
+    conn = sqlite3.connect(DB_FILE, check_same_thread=False)
+    cur = conn.cursor()
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS users(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            org_name TEXT,
+            email TEXT UNIQUE,
+            password_hash TEXT
+        )
+    """)
+    conn.commit()
+    return conn
+
+conn = init_db()
+
+def hash_pw(pw):
+    return hashlib.sha256(pw.encode()).hexdigest()
+
+def register_user(conn, org, email, pw):
+    try:
+        conn.execute(
+            "INSERT INTO users (org_name, email, password_hash) VALUES (?, ?, ?)",
+            (org, email.lower(), hash_pw(pw))
+        )
+        conn.commit()
+        return True, "Registration successful. Please login."
+    except:
+        return False, "Email already exists."
+
+def login_user(conn, email, pw):
+    row = conn.execute(
+        "SELECT id, org_name, password_hash FROM users WHERE email=?",
+        (email.lower(),)
+    ).fetchone()
+    if row and row[2] == hash_pw(pw):
+        return True, {"id": row[0], "org": row[1], "email": email}
+    return False, "Invalid credentials"
+
+# ---------------- SESSION ----------------
+if "user" not in st.session_state:
+    st.session_state.user = None
+if "auth_mode" not in st.session_state:
+    st.session_state.auth_mode = "Login"
+
+# ---------------- AUTH PAGE ----------------
+if st.session_state.user is None:
+
+    st.markdown("""
+    <div style=
+                "max-width:900px;
+                margin:auto;
+                padding:30px;
+                text-align:center;
+                background:linear-gradient(135deg,#e0f2fe,#ecfeff);
+                border-radius:24px;
+                box-shadow:0 15px 40px rgba(0,0,0,0.1)">
+                <h1 style="color:#0f172a">Welcome to <span style="color:#2563eb">StudyTrack</span></h1>
+                <p style="color:#475569">AI-powered Student Performance Analysis & Recommendation System</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.markdown("---")
+
+    if st.session_state.auth_mode == "Login":
+        st.subheader("🔐 Login")
+        email = st.text_input("Email")
+        password = st.text_input("Password", type="password")
+
+        if st.button("Login"):
+            ok, res = login_user(conn, email, password)
+            if ok:
+                st.session_state.user = res
+                st.rerun()
+            else:
+                st.error(res)
+
+        if st.button("New user? Register"):
+            st.session_state.auth_mode = "Register"
+            st.rerun()
+
+    else:
+        st.subheader("📝 Register")
+        org = st.text_input("Organization Name")
+        email = st.text_input("Email")
+        password = st.text_input("Password", type="password")
+
+        if st.button("Create Account"):
+            ok, msg = register_user(conn, org, email, password)
+            if ok:
+                st.success(msg)
+                st.session_state.auth_mode = "Login"
+            else:
+                st.error(msg)
+
+        if st.button("Already have an account? Login"):
+            st.session_state.auth_mode = "Login"
+            st.rerun()
+
+    st.stop()
+
+# ---------------- SIDEBAR ----------------
+# ---------------- SIDEBAR (ENHANCED SPACING) ----------------
+user = st.session_state.user
+
+# ---- USER CARD ----
+st.sidebar.markdown("""
+<div style="
+    padding:15px;
+    border-radius:16px;
+    background:linear-gradient(135deg,#e0f2fe,#ecfeff);
+    box-shadow:0 8px 20px rgba(0,0,0,0.08);
+    margin-bottom:25px;
+">
+    <div style="font-size:18px;font-weight:700;">👤 Logged In</div>
+    <hr style="margin:8px 0;">
+    <p style="margin:4px 0;"><b>Org:</b> {org}</p>
+    <p style="margin:4px 0;"><b>Email:</b><br>{email}</p>
+</div>
+""".format(org=user["org"], email=user["email"]), unsafe_allow_html=True)
+
+# ---- NAVIGATION SECTION ----
+st.sidebar.markdown("<div style='margin-bottom:10px;font-weight:700;'>📂 Navigation</div>", unsafe_allow_html=True)
+
+page = st.sidebar.radio(
+    "",
+    ["Train Model", "Predict & Recommend", "Individual Prediction"],
+    label_visibility="collapsed"
+)
+
+# ---- EXTRA SPACE ----
+st.sidebar.markdown("<div style='height:25px;'></div>", unsafe_allow_html=True)
+
+# ---- LOGOUT BUTTON ----
+st.sidebar.button("🚪 Logout", use_container_width=True, on_click=lambda: (
+    st.session_state.update({"user": None, "auth_mode": "Login"})
+))
+
+# ---------------- UTIL ----------------
+def clean_dataframe(df):
+    df = df.copy()
+
+    # 1️⃣ Drop completely empty columns
+    df.dropna(axis=1, how="all", inplace=True)
+
+    # 2️⃣ Remove duplicate rows
+    df.drop_duplicates(inplace=True)
+
+    for col in df.columns:
+
+        # ---- Numeric columns ----
+        if df[col].dtype in ["int64", "float64"]:
+
+            unique_vals = df[col].dropna().unique()
+
+            # Treat 0/1 columns as boolean
+            if set(unique_vals).issubset({0, 1}):
+                df[col].fillna(df[col].mode()[0], inplace=True)
+
+            else:
+                df[col].fillna(df[col].mean(), inplace=True)
+
+        # ---- Boolean columns ----
+        elif df[col].dtype == "bool":
+            df[col].fillna(df[col].mode()[0], inplace=True)
+
+        # ---- Categorical columns ----
+        else:
+            df[col].fillna(df[col].mode()[0], inplace=True)
+
+    return df
+
+# ---------------- TRAIN ----------------
+if page == "Train Model":
+    st.header("📘 Train Model")
+    file = st.file_uploader("Upload Training CSV", type=["csv"])
+
+    if file:
+        df = clean_dataframe(pd.read_csv(file))
+        st.subheader("📄 Training Data Preview")
+        st.dataframe(df.head())
+
+        numeric_cols = df.select_dtypes(include=["int64", "float64"]).columns.tolist()
+
+        features = st.multiselect(
+            "Select Features (Numeric Only)",
+            numeric_cols
+        )
+        remaining_cols = [col for col in numeric_cols if col not in features]
+
+        target = st.selectbox(
+            "Select Target (Numeric Only)",
+            remaining_cols
+        )
+
+        if st.button("Train Model"):
+
+            if not features:
+                st.warning("Please select at least one feature")
+                st.stop()
+
+            if target is None:
+                st.warning("Please select a target column")
+                st.stop()
+
+            X = df[features]
+            y = df[target]
+
+            Xtr, Xte, ytr, yte = train_test_split(
+                X, y, test_size=0.2, random_state=42
+            )
+
+            scaler = StandardScaler()
+            Xtr_s = scaler.fit_transform(Xtr)
+            Xte_s = scaler.transform(Xte)
+
+            model = LinearRegression()
+            model.fit(Xtr_s, ytr)
+            preds = model.predict(Xte_s)
+
+            # Save artifacts
+            joblib.dump(model, MODEL_FILE)
+            joblib.dump(scaler, SCALER_FILE)
+            joblib.dump({"features": features}, CONFIG_FILE)
+
+            mse = mean_squared_error(yte, preds)
+            r2 = r2_score(yte, preds)
+
+            st.success("✅ Model trained successfully")
+
+            c1, c2 = st.columns(2)
+            c1.markdown(f"<div class='card'><div class='title'>MSE</div><div class='stat'>{mse:.2f}</div></div>", unsafe_allow_html=True)
+            c2.markdown(f"<div class='card'><div class='title'>R² Score</div><div class='stat'>{r2:.2f}</div></div>", unsafe_allow_html=True)
+
+            st.markdown("---")
+            st.subheader("📈 Actual vs Predicted Scores")
+
+            # Line chart: Actual vs Predicted
+            chart_df = pd.DataFrame({
+                "Actual Score": yte.values,
+                "Predicted Score": preds
+            }).reset_index(drop=True)
+
+            fig_line = px.line(
+                chart_df,
+                title="Actual vs Predicted Score Comparison",
+                labels={"value": "Score", "index": "Test Sample"}
+            )
+
+            fig_line.update_traces(mode="lines+markers")
+            st.plotly_chart(fig_line, use_container_width=True)
+
+# ---------------- PREDICT & RECOMMEND ----------------
+if page == "Predict & Recommend":
+    st.header("📊 Predict & Recommend")
+
+    file = st.file_uploader("Upload Students CSV", type=["csv"])
+
+    if file:
+        # ---- LOAD ARTIFACTS ----
+        model = joblib.load(MODEL_FILE)
+        scaler = joblib.load(SCALER_FILE)
+        config = joblib.load(CONFIG_FILE)
+
+        df = pd.read_csv(file)
+
+        # ---- PREVIEW ----
+        st.subheader("📄 Uploaded Data Preview")
+        st.dataframe(df.head())
+
+        st.info(
+            "ℹ️ Click **Generate Recommendations** to predict student performance "
+            "and create personalized guidance."
+        )
+
+        # ---- BUTTON CONTROL ----
+        if st.button("🚀 Generate Recommendations", use_container_width=True):
+
+            X = scaler.transform(df[config["features"]])
+            df["predicted_score"] = model.predict(X)
+
+            # KMeans Clustering on Predicted Score
+            kmeans = KMeans(n_clusters=4, random_state=42)
+            df["cluster"] = kmeans.fit_predict(df[["predicted_score"]])
+
+            # Rank clusters by average performance
+            cluster_ranking = (
+                df.groupby("cluster")["predicted_score"]
+                .mean()
+                .sort_values()
+                .index
+                .tolist()
+            )
+
+            #Assign labels and recommendations
+            cluster_map = {
+                cluster_ranking[0]: (
+                    "Needs Improvement",
+                    "Immediate attention required. Increase study hours and reduce distractions."
+                ),
+                cluster_ranking[1]: (
+                    "Average Performer",
+                    "Needs structured study plan and regular revision."
+                ),
+                cluster_ranking[2]: (
+                    "Good Performer",
+                    "Doing well. Focus on weak topics to reach top tier."
+                ),
+                cluster_ranking[3]: (
+                    "High Performer",
+                    "Excellent performance. Maintain consistency and mentor peers."
+                )
+            }
+
+            df[["performance_label", "recommendation"]] = df["cluster"].apply(
+                lambda c: pd.Series(cluster_map[c])
+            )
+
+            # Optional: remove internal cluster column
+            df.drop(columns=["cluster"], inplace=True)
+
+            # ---- METRICS ----
+            c1, c2, c3 = st.columns(3)
+            c1.markdown(
+                f"<div class='card'><div class='title'>Students</div><div class='stat'>{len(df)}</div></div>",
+                unsafe_allow_html=True
+            )
+            c2.markdown(
+                f"<div class='card'><div class='title'>Avg Score</div><div class='stat'>{df.predicted_score.mean():.1f}</div></div>",
+                unsafe_allow_html=True
+            )
+            c3.markdown(
+                f"<div class='card'><div class='title'>High Performers</div><div class='stat'>{(df.performance_label=='High Performer').sum()}</div></div>",
+                unsafe_allow_html=True
+            )
+
+            st.markdown("---")
+            st.subheader("📋 Student Recommendations")
+            st.dataframe(df)
+
+            # ---- CHART ----
+            fig_bar = px.bar(
+                df,
+                x="performance_label",
+                title="Performance Distribution",
+                color="performance_label"
+            )
+            st.plotly_chart(fig_bar, use_container_width=True)
+
+            # ---- DOWNLOAD ----
+            buf = io.StringIO()
+            df.to_csv(buf, index=False)
+            st.download_button(
+                "⬇️ Download Recommendations",
+                buf.getvalue(),
+                RECOMMENDED_OUTPUT
+            )
+
+# ---------------- INDIVIDUAL PREDICTION (WITH RECOMMENDATION) ----------------
+if page == "Individual Prediction":
+    st.markdown("## 🎯 Individual Student Prediction")
+    st.markdown(
+        "<p class='sub'>Enter student details to predict performance and get personalized guidance</p>",
+        unsafe_allow_html=True
+    )
+
+    model = joblib.load(MODEL_FILE)
+    scaler = joblib.load(SCALER_FILE)
+    config = joblib.load(CONFIG_FILE)
+
+    # ---- INPUT CARD ----
+    st.markdown("""
+    <div class="card">
+        <div class="title">📋 Student Input Details</div>
+        <p class="sub">Fill in all required numeric values</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    inputs = {}
+    cols = st.columns(3)
+
+    for i, f in enumerate(config["features"]):
+        with cols[i % 3]:
+            inputs[f] = st.number_input(
+                label=f,
+                step=0.1,
+                format="%.2f"
+            )
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    # ---- PREDICT BUTTON ----
+    if st.button("🚀 Predict Performance", use_container_width=True):
+
+        X = scaler.transform(pd.DataFrame([inputs]))
+        pred = model.predict(X)[0]
+
+        # ---- CLUSTER-ALIGNED LABELING ----
+        # These ranges represent cluster centers conceptually
+        if pred >= 75:
+            label = "High Performer"
+            color = "#16a34a"
+            recommendation = (
+                "Excellent performance! Maintain consistency, mentor peers, "
+                "and aim for advanced challenges."
+            )
+
+        elif pred >= 60:
+            label = "Good Performer"
+            color = "#2563eb"
+            recommendation = (
+                "Good progress. Focus on weak topics and improve accuracy "
+                "to move into the top tier."
+            )
+
+        elif pred >= 40:
+            label = "Average Performer"
+            color = "#f59e0b"
+            recommendation = (
+                "Average performance. Create a structured study plan, "
+                "increase revision frequency, and track progress weekly."
+            )
+
+        else:
+            label = "Needs Improvement"
+            color = "#dc2626"
+            recommendation = (
+                "Immediate attention required. Increase study hours, "
+                "seek mentoring support, and strengthen fundamentals."
+            )
+
+        # ---- RESULT CARD ----
+        st.markdown(f"""
+        <div class="card" style="margin-top:20px;border-left:6px solid {color};">
+            <div class="title">📊 Prediction Result</div>
+            <h2 style="color:{color};margin-bottom:5px;">{pred:.2f}</h2>
+            <p class="sub"><b>Performance Level:</b> {label}</p>
+            <p style="margin-top:10px;"><b>Recommendation:</b><br>{recommendation}</p>
+        </div>
+        """, unsafe_allow_html=True)
+        
