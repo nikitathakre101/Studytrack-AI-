@@ -1,0 +1,865 @@
+# ================================
+# StudyTrack – AI Based Student Study Habit Recommender
+# FULL VERSION: Login + Register + Enhanced UI + Training + Prediction + RECOMMENDATION
+# ================================
+
+import streamlit as st
+import pandas as pd
+import numpy as np
+import sqlite3
+import hashlib
+import joblib
+import io
+import plotly.express as px
+import os
+
+from sklearn.cluster import KMeans
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LinearRegression
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import mean_squared_error, r2_score
+
+# ---------------- CONFIG ----------------
+MODEL_FILE = "model.pkl"
+SCALER_FILE = "scaler.pkl"
+CONFIG_FILE = "model_config.pkl"
+KMEANS_FILE = "kmeans.pkl"
+DB_FILE = "users.db"
+RECOMMENDED_OUTPUT = "recommended_students.csv"
+
+st.set_page_config(page_title="StudyTrack", layout="wide")
+
+# ---------------- UI THEME ----------------
+st.markdown("""
+<style>
+body { background-color:#f8fafc; }
+.card {
+    background:linear-gradient(135deg,#ffffff,#f1f5f9);
+    padding:18px;
+    border-radius:16px;
+    box-shadow:0 10px 25px rgba(0,0,0,0.08);
+    text-align:center;
+}
+.stat { font-size:26px; font-weight:700; color:#2563eb; }
+.title { font-weight:700; color:#0f172a; }
+.sub { color:#475569; font-size:14px; }
+.sidebar-title { font-size:18px; font-weight:700; }
+</style>
+""", unsafe_allow_html=True)
+
+st.markdown("""
+<style>
+
+/* TAB CONTAINER */
+div[data-baseweb="tab-list"] {
+    gap: 8px;
+    border-bottom: 2px solid #e5e7eb;
+}
+
+/* TAB */
+button[data-baseweb="tab"] {
+    height: 48px;
+    padding: 0 26px;
+    font-size: 15px;
+    font-weight: 600;
+    color: #475569;
+    background-color: #f8fafc;
+    border-radius: 12px 12px 0 0;
+    border: 1px solid #e5e7eb;
+    border-bottom: none;
+    transition: all 0.25s ease;
+}
+
+/* HOVER */
+button[data-baseweb="tab"]:hover {
+    background-color: #e0f2fe;
+    color: #0369a1;
+}
+
+/* ACTIVE TAB */
+button[data-baseweb="tab"][aria-selected="true"] {
+    background-color: white;
+    color: #1e40af;
+    border-top: 3px solid #2563eb;
+    box-shadow: 0 -4px 10px rgba(0,0,0,0.05);
+}
+
+</style>
+""", unsafe_allow_html=True)
+
+st.markdown("""
+<style>
+.section-card {
+    background:linear-gradient(135deg,#ffffff,#f8fafc);
+    padding:22px;
+    border-radius:18px;
+    box-shadow:0 12px 28px rgba(0,0,0,0.08);
+    margin-bottom:22px;
+}
+
+.section-title {
+    font-size:22px;
+    font-weight:700;
+    color:#0f172a;
+    margin-bottom:4px;
+}
+
+.section-sub {
+    color:#475569;
+    font-size:14px;
+    margin-bottom:14px;
+}
+
+.soft-divider {
+    height:1px;
+    background:#e5e7eb;
+    margin:18px 0;
+}
+</style>
+""", unsafe_allow_html=True)
+
+
+
+# ---------------- DATABASE ----------------
+def init_db():
+    conn = sqlite3.connect(DB_FILE, check_same_thread=False)
+    cur = conn.cursor()
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS users(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            org_name TEXT,
+            email TEXT UNIQUE,
+            password_hash TEXT
+        )
+    """)
+    conn.commit()
+    return conn
+
+conn = init_db()
+
+def hash_pw(pw):
+    return hashlib.sha256(pw.encode()).hexdigest()
+
+def register_user(conn, org, email, pw):
+    try:
+        conn.execute(
+            "INSERT INTO users (org_name, email, password_hash) VALUES (?, ?, ?)",
+            (org, email.lower(), hash_pw(pw))
+        )
+        conn.commit()
+        return True, "Registration successful. Please login."
+    except:
+        return False, "Email already exists."
+
+def login_user(conn, email, pw):
+    row = conn.execute(
+        "SELECT id, org_name, password_hash FROM users WHERE email=?",
+        (email.lower(),)
+    ).fetchone()
+    if row and row[2] == hash_pw(pw):
+        return True, {"id": row[0], "org": row[1], "email": email}
+    return False, "Invalid credentials"
+
+# ---------------- SESSION ----------------
+if "user" not in st.session_state:
+    st.session_state.user = None
+if "auth_mode" not in st.session_state:
+    st.session_state.auth_mode = "Login"
+
+# ---------------- AUTH PAGE ----------------
+if st.session_state.user is None:
+
+    st.markdown("""
+    <div style=
+                "max-width:900px;
+                margin:auto;
+                padding:30px;
+                text-align:center;
+                background:linear-gradient(135deg,#e0f2fe,#ecfeff);
+                border-radius:24px;
+                box-shadow:0 15px 40px rgba(0,0,0,0.1)">
+                <h1 style="color:#0f172a">Welcome to <span style="color:#2563eb">StudyTrack</span></h1>
+                <p style="color:#475569">AI-powered Student Performance Analysis & Recommendation System</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.markdown("---")
+
+    if st.session_state.auth_mode == "Login":
+        st.subheader("🔐 Login")
+        email = st.text_input("Email")
+        password = st.text_input("Password", type="password")
+
+        if st.button("Login"):
+            ok, res = login_user(conn, email, password)
+            if ok:
+                st.session_state.user = res
+                st.rerun()
+            else:
+                st.error(res)
+
+        if st.button("New user? Register"):
+            st.session_state.auth_mode = "Register"
+            st.rerun()
+
+    else:
+        st.subheader("📝 Register")
+        org = st.text_input("Organization Name")
+        email = st.text_input("Email")
+        password = st.text_input("Password", type="password")
+
+        if st.button("Create Account"):
+            ok, msg = register_user(conn, org, email, password)
+            if ok:
+                st.success(msg)
+                st.session_state.auth_mode = "Login"
+            else:
+                st.error(msg)
+
+        if st.button("Already have an account? Login"):
+            st.session_state.auth_mode = "Login"
+            st.rerun()
+
+    st.stop()
+
+# ---------------- SIDEBAR ----------------
+user = st.session_state.user
+
+st.sidebar.markdown(f"""
+<div style="
+    padding:15px;
+    border-radius:16px;
+    background:linear-gradient(135deg,#e0f2fe,#ecfeff);
+    box-shadow:0 8px 20px rgba(0,0,0,0.08);
+    margin-bottom:25px;">
+    <div style="font-size:18px;font-weight:700;">👤 Logged In</div>
+    <hr>
+    <p><b>Org:</b> {user["org"]}</p>
+    <p><b>Email:</b><br>{user["email"]}</p>
+</div>
+""", unsafe_allow_html=True)
+
+st.sidebar.button(
+    "🚪 Logout",
+    use_container_width=True,
+    on_click=lambda: st.session_state.update({"user": None, "auth_mode": "Login"})
+)
+
+# ---------------- UTIL ----------------
+def clean_dataframe(df):
+    df = df.copy()
+
+    # Drop completely empty columns
+    df.dropna(axis=1, how="all", inplace=True)
+
+    # Remove duplicate rows
+    df.drop_duplicates(inplace=True)
+
+    for col in df.columns:
+
+        # ---- Numeric columns ----
+        if df[col].dtype in ["int64", "float64"]:
+
+            unique_vals = df[col].dropna().unique()
+
+            # Treat 0/1 columns as boolean
+            if set(unique_vals).issubset({0, 1}):
+                df[col].fillna(df[col].mode()[0], inplace=True)
+
+            else:
+                df[col].fillna(df[col].mean(), inplace=True)
+
+        # ---- Boolean columns ----
+        elif df[col].dtype == "bool":
+            df[col].fillna(df[col].mode()[0], inplace=True)
+
+        # ---- Categorical columns ----
+        else:
+            df[col].fillna(df[col].mode()[0], inplace=True)
+
+    return df
+
+# ============================
+# 🔁 TAB STRUCTURE (ONLY CHANGE)
+# ============================
+tab_home,tab1, tab2, tab3, tab4 = st.tabs([
+    "🏠 Home",
+    "📘 Train Model",
+    "📊 Predict & Recommend",
+    "🎯 Individual Prediction",
+    "🚀 Vision & Roadmap"
+
+])
+
+#---------------------Home-------------------
+with tab_home:
+    st.markdown("""
+    <style>
+    .home-card {
+        border-radius:18px;
+        padding:20px;
+        color:white;
+        box-shadow:0 12px 30px rgba(0,0,0,0.15);
+        min-height:160px;
+    }
+    .blue { background:linear-gradient(135deg,#2563eb,#60a5fa); }
+    .green { background:linear-gradient(135deg,#16a34a,#4ade80); }
+    .purple { background:linear-gradient(135deg,#7c3aed,#c084fc); }
+    .orange { background:linear-gradient(135deg,#ea580c,#fb923c); }
+    .dark { background:linear-gradient(135deg,#0f172a,#334155); }
+
+    .home-title {
+        font-size:22px;
+        font-weight:700;
+        margin-bottom:6px;
+    }
+    .home-sub {
+        font-size:14px;
+        opacity:0.95;
+    }
+    </style>
+    """, unsafe_allow_html=True)
+
+    # ---- HERO SECTION ----
+    st.markdown("""
+    <div class="card" style="background:linear-gradient(135deg,#e0f2fe,#ecfeff);">
+        <h1 style="color:#0f172a;margin-bottom:5px;">🎓 StudyTrack</h1>
+        <p class="sub">
+            AI-Powered Student Performance Analysis & Personalized Recommendation System
+        </p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    # ---- TOP DASHBOARD METRICS ----
+    c1, c2, c3, c4 = st.columns(4)
+
+    c1.markdown("""
+    <div class="home-card blue">
+        <div class="home-title">📊 Smart Analytics</div>
+        <div class="home-sub">
+            Analyze student study habits using machine learning models.
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    c2.markdown("""
+    <div class="home-card green">
+        <div class="home-title">🧠 AI Prediction</div>
+        <div class="home-sub">
+            Predict academic performance using trained regression models.
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    c3.markdown("""
+    <div class="home-card purple">
+        <div class="home-title">🔍 Clustering</div>
+        <div class="home-sub">
+            Automatically group students using K-Means clustering.
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    c4.markdown("""
+    <div class="home-card orange">
+        <div class="home-title">📋 Recommendations</div>
+        <div class="home-sub">
+            Generate personalized study guidance for each student.
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    # ---- FEATURE SECTIONS ----
+    l1, l2 = st.columns([2, 1])
+
+    l1.markdown("""
+    <div class="card" style="text-align:left">
+        <h3>🚀 How StudyTrack Works</h3>
+        <ul class="sub">
+            <li>Upload student academic & habit data</li>
+            <li>Clean and preprocess automatically</li>
+            <li>Train machine learning model</li>
+            <li>Predict performance scores and cluster into groups</li>
+            <li>Generate AI-based recommendations</li>
+        </ul>
+    </div>
+    """, unsafe_allow_html=True)
+
+    l2.markdown("""
+    <div class="home-card dark">
+        <div class="home-title">🎯Benefited Users</div>
+        <div class="home-sub">
+            • Colleges & Universities<br>
+            • Mentors & Educators<br>
+            • Academic Counselors<br>
+            • EdTech Platforms 
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+# ---------------- TRAIN ----------------
+def load_data(file):
+    if file.name.endswith(".csv"):
+        return pd.read_csv(file)
+    elif file.name.endswith((".xlsx", ".xls")):
+        return pd.read_excel(file)
+
+with tab1:
+    st.markdown("""
+    <div class="card" style="
+        background:linear-gradient(135deg,#e0f2fe,#ecfeff);
+        padding:24px;
+        border-radius:16px;
+        box-shadow:0 8px 24px rgba(0,0,0,0.06);
+    ">
+        <h1 style="color:#0f172a;margin-bottom:6px;">
+            📘 Train Performance Model
+        </h1>
+        <p style="color:#334155;font-size:16px;margin-bottom:0;">
+            Upload student study data and train the AI model for accurate performance prediction
+        </p>
+    </div>
+    """, unsafe_allow_html=True)
+
+
+    file = st.file_uploader("Upload Training Data", type=["csv", "xlsx", "xls"])
+
+    if file:
+        df = clean_dataframe(load_data(file))
+        st.subheader("📄 Training Data Preview")
+        st.dataframe(df.head())
+
+        numeric_cols = df.select_dtypes(include=["int64", "float64"]).columns.tolist()
+
+        features = st.multiselect(
+            "Select Features (Numeric Only)",
+            numeric_cols
+        )
+        remaining_cols = [col for col in numeric_cols if col not in features]
+
+        target = st.selectbox(
+            "Select Target (Numeric Only)",
+            remaining_cols
+        )
+
+        if st.button("Train Model"):
+
+            if not features:
+                st.warning("Please select at least one feature")
+                st.stop()
+
+            if target is None:
+                st.warning("Please select a target column")
+                st.stop()
+
+            X = df[features]
+            y = df[target]
+
+            Xtr, Xte, ytr, yte = train_test_split(
+                X, y, test_size=0.2, random_state=42
+            )
+
+            scaler = StandardScaler()
+            Xtr_s = scaler.fit_transform(Xtr)
+            Xte_s = scaler.transform(Xte)
+
+            model = LinearRegression()
+            model.fit(Xtr_s, ytr)
+            preds = model.predict(Xte_s)
+
+            # Save artifacts
+            joblib.dump(model, MODEL_FILE)
+            joblib.dump(scaler, SCALER_FILE)
+            joblib.dump({"features": features}, CONFIG_FILE)
+
+            # ---- TRAIN KMEANS ON TRAINING PREDICTIONS ----
+            kmeans = KMeans(n_clusters=4, random_state=42)
+            kmeans.fit(preds.reshape(-1, 1))
+
+            joblib.dump(kmeans, KMEANS_FILE)
+
+            mse = mean_squared_error(yte, preds)
+            r2 = r2_score(yte, preds)
+            accuracy = r2 * 100
+
+            st.success("✅ Model trained successfully")
+
+            c1, c2, c3 = st.columns(3)
+            c1.markdown(f"<div class='card'><div class='title'>MSE</div><div class='stat'>{mse:.2f}</div></div>", unsafe_allow_html=True)
+            c2.markdown(f"<div class='card'><div class='title'>R² Score</div><div class='stat'>{r2:.2f}</div></div>", unsafe_allow_html=True)
+            c3.markdown(f"<div class='card'><div class='title'>Accuracy</div><div class='stat'>{accuracy:.2f}</div></div>", unsafe_allow_html=True)
+
+            st.markdown("---")
+            st.subheader("📈 Actual vs Predicted Scores")
+
+            # Line chart: Actual vs Predicted
+            chart_df = pd.DataFrame({
+                "Actual Score": yte.values,
+                "Predicted Score": preds
+            }).reset_index(drop=True)
+
+            fig_line = px.line(
+                chart_df,
+                title="Actual vs Predicted Score Comparison",
+                labels={"value": "Score", "index": "Test Sample"}
+            )
+
+            fig_line.update_traces(mode="lines+markers")
+            st.plotly_chart(fig_line, use_container_width=True)
+
+# ---------------- PREDICT & RECOMMEND ----------------
+with tab2:
+    st.markdown("""
+    <div class="card" style="
+        background:linear-gradient(135deg,#f0f9ff,#e0f2fe);
+        padding:24px;
+        border-radius:16px;
+        box-shadow:0 8px 24px rgba(0,0,0,0.06);
+        margin-bottom:20px;
+    ">
+        <h1 style="color:#0f172a;margin-bottom:6px;">
+            📊 Predict & Recommend
+        </h1>
+        <p style="color:#334155;font-size:16px;margin-bottom:0;">
+            Predict student performance and generate AI-powered personalized recommendations
+        </p>
+    </div>
+    """, unsafe_allow_html=True)
+
+
+    file = st.file_uploader("Upload Students Data", type=["csv","xlsx","xls"])
+
+    if file :
+
+        if not os.path.exists(MODEL_FILE):
+            st.warning("⚠️ Please train the model first")
+            st.stop()
+
+        # ---- LOAD ARTIFACTS ----
+        model = joblib.load(MODEL_FILE)
+        scaler = joblib.load(SCALER_FILE)
+        config = joblib.load(CONFIG_FILE)
+
+        df = load_data(file)
+
+        # ---- PREVIEW ----
+        st.subheader("📄 Uploaded Data Preview")
+        st.dataframe(df.head())
+
+        st.info(
+            "ℹ️ Click **Generate Recommendations** to predict student performance "
+            "and create personalized guidance."
+        )
+
+        # ---- BUTTON CONTROL ----
+        if st.button("🚀 Generate Recommendations", use_container_width=True):
+
+            X = scaler.transform(df[config["features"]])
+            df["predicted_score"] = model.predict(X)
+
+            # KMeans Clustering on Predicted Score
+            kmeans = joblib.load(KMEANS_FILE)
+            df["cluster"] = kmeans.predict(df[["predicted_score"]])
+
+            # Rank clusters by average performance
+            cluster_ranking = (
+                df.groupby("cluster")["predicted_score"]
+                .mean()
+                .sort_values()
+                .index
+                .tolist()
+            )
+
+            #Assign labels and recommendations
+            cluster_map = {
+                cluster_ranking[0]: (
+                    "Needs Improvement",
+                    "Immediate attention required. Increase study hours and reduce distractions."
+                ),
+                cluster_ranking[1]: (
+                    "Average Performer",
+                    "Needs structured study plan and regular revision."
+                ),
+                cluster_ranking[2]: (
+                    "Good Performer",
+                    "Doing well. Focus on weak topics to reach top tier."
+                ),
+                cluster_ranking[3]: (
+                    "High Performer",
+                    "Excellent performance. Maintain consistency and mentor peers."
+                )
+            }
+
+            df[["performance_label", "recommendation"]] = df["cluster"].apply(
+                lambda c: pd.Series(cluster_map[c])
+            )
+
+            # Optional: remove internal cluster column
+            df.drop(columns=["cluster"], inplace=True)
+
+            # ---- METRICS ----
+            c1, c2, c3 = st.columns(3)
+            c1.markdown(
+                f"<div class='card'><div class='title'>Students</div><div class='stat'>{len(df)}</div></div>",
+                unsafe_allow_html=True
+            )
+            c2.markdown(
+                f"<div class='card'><div class='title'>Avg Score</div><div class='stat'>{df.predicted_score.mean():.1f}</div></div>",
+                unsafe_allow_html=True
+            )
+            c3.markdown(
+                f"<div class='card'><div class='title'>High Performers</div><div class='stat'>{(df.performance_label=='High Performer').sum()}</div></div>",
+                unsafe_allow_html=True
+            )
+
+            st.markdown("---")
+            st.subheader("📋 Student Recommendations")
+            st.dataframe(df)
+
+            # ---- CHART ----
+            fig_bar = px.bar(
+                df,
+                x="performance_label",
+                title="Performance Distribution",
+                color="performance_label"
+            )
+            st.plotly_chart(fig_bar, use_container_width=True)
+
+            # ---- DOWNLOAD ----
+            buf = io.StringIO()
+            df.to_csv(buf, index=False)
+            st.download_button(
+                "⬇️ Download Recommendations",
+                buf.getvalue(),
+                RECOMMENDED_OUTPUT
+            )
+
+# ---------------- INDIVIDUAL ----------------
+with tab3:
+    st.markdown("""
+    <div class="card" style="
+        background:linear-gradient(135deg,#ecfeff,#f0f9ff);
+        padding:24px;
+        border-radius:16px;
+        box-shadow:0 8px 24px rgba(0,0,0,0.06);
+        margin-bottom:20px;
+    ">
+        <h1 style="color:#0f172a;margin-bottom:6px;">
+            🎯 Individual Student Prediction
+        </h1>
+        <p style="color:#334155;font-size:16px;margin-bottom:0;">
+            Enter student study details to predict performance and receive personalized guidance
+        </p>
+    </div>
+    """, unsafe_allow_html=True)
+
+
+    if not os.path.exists(MODEL_FILE):
+        st.warning("⚠️ Please train the model first")
+        st.stop()
+
+    model = joblib.load(MODEL_FILE)
+    scaler = joblib.load(SCALER_FILE)
+    config = joblib.load(CONFIG_FILE)
+
+
+    # ---- INPUT CARD ----
+    st.markdown("""
+    <div class="card">
+        <div class="title">📋 Student Input Details</div>
+        <p class="sub">Fill in all required numeric values</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    inputs = {}
+    cols = st.columns(3)
+
+    for i, f in enumerate(config["features"]):
+        with cols[i % 3]:
+            inputs[f] = st.number_input(
+                label=f,
+                step=0.1,
+                format="%.2f"
+            )
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    # ---- PREDICT BUTTON ----
+    if st.button("🚀 Predict Performance", use_container_width=True):
+
+        # ---- PREDICT SCORE ----
+        X = scaler.transform(pd.DataFrame([inputs]))
+        pred = model.predict(X)[0]
+
+        # ---- LOAD TRAINED KMEANS ----
+        kmeans = joblib.load(KMEANS_FILE)
+        cluster = kmeans.predict([[pred]])[0]
+
+        # ---- CLUSTER RANKING ----
+        centers = kmeans.cluster_centers_.flatten()
+        ranked_clusters = np.argsort(centers)
+
+        cluster_map = {
+            ranked_clusters[0]: (
+                "Needs Improvement",
+                "#dc2626",
+                "Immediate attention required. Increase study hours and strengthen fundamentals."
+            ),
+            ranked_clusters[1]: (
+                "Average Performer",
+                "#f59e0b",
+                "Create a structured study plan and increase revision frequency."
+            ),
+            ranked_clusters[2]: (
+                "Good Performer",
+                "#2563eb",
+                "Good progress. Focus on weak topics to reach the top tier."
+            ),
+            ranked_clusters[3]: (
+                "High Performer",
+                "#16a34a",
+                "Excellent performance! Maintain consistency and mentor peers."
+            )
+        }
+
+        label, color, recommendation = cluster_map[cluster]
+
+        # ---- RESULT CARD ----
+        st.markdown(f"""
+        <div class="card" style="margin-top:20px;border-left:6px solid {color};">
+            <div class="title">📊 Prediction Result</div>
+            <h2 style="color:{color};margin-bottom:5px;">{pred:.2f}</h2>
+            <p class="sub"><b>Performance Level:</b> {label}</p>
+            <p style="margin-top:10px;"><b>Recommendation:</b><br>{recommendation}</p>
+        </div>
+        """, unsafe_allow_html=True)
+
+with tab4:
+    st.markdown("""
+    <style>
+    .flow-box {
+        padding:20px;
+        border-radius:18px;
+        text-align:center;
+        color:white;
+        box-shadow:0 10px 25px rgba(0,0,0,0.15);
+        min-height:150px;
+    }
+    .f1 { background:linear-gradient(135deg,#2563eb,#60a5fa); }
+    .f2 { background:linear-gradient(135deg,#16a34a,#4ade80); }
+    .f3 { background:linear-gradient(135deg,#7c3aed,#c084fc); }
+    .f4 { background:linear-gradient(135deg,#ea580c,#fb923c); }
+    .f5 { background:linear-gradient(135deg, #a8bdd8, #cfe3f8); }
+    </style>
+    """, unsafe_allow_html=True)
+
+    # -------- HEADER --------
+    st.markdown("""
+    <div class="card" style="background:linear-gradient(135deg,#e0f2fe,#f0fdfa)">
+        <h1 style="color:#0f172a;">🚀 Future Scope of StudyTrack</h1>
+        <p class="sub">
+            Planned enhancements to improve scalability, intelligence, and real-world usability
+        </p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    # -------- FUTURE SCOPE FLOW --------
+    col1, col2, col3, col4, col5 = st.columns(5)
+
+    col1.markdown("""
+    <div class="flow-box f1">
+        <h3>📱 Mobile Application</h3>
+        Android & iOS support<br>
+        Anywhere access<br>
+        Student dashboards
+    </div>
+    """, unsafe_allow_html=True)
+
+    col2.markdown("""
+    <div class="flow-box f2">
+        <h3>🧠 Advanced AI</h3>
+        Deep learning models<br>
+        Higher accuracy<br>
+        Adaptive learning
+    </div>
+    """, unsafe_allow_html=True)
+
+    col3.markdown("""
+    <div class="flow-box f3">
+        <h3>🔗 LMS Integration</h3>
+        Moodle & Classroom<br>
+        Auto data sync<br>
+        Reduced manual work
+    </div>
+    """, unsafe_allow_html=True)
+
+    col4.markdown("""
+    <div class="flow-box f4">
+        <h3>📊 Real-Time Analytics</h3>
+        Live dashboards<br>
+        Performance alerts<br>
+        Progress tracking
+    </div>
+    """, unsafe_allow_html=True)
+
+    col5.markdown("""
+    <div class="flow-box f5">
+        <h3>🌍 Scalability</h3>
+        Multi-institution use<br>
+        Cloud deployment<br>
+        Large data handling
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    # -------- DETAILS SECTION --------
+    st.markdown("### 🔮 Planned Enhancements")
+
+    c1, c2 = st.columns(2)
+
+    c1.markdown("""
+    <div class="card" style="text-align:left">
+        <h4>🔧 Technical Enhancements</h4>
+        <ul class="sub">
+            <li>Integration of advanced ML and deep learning models</li>
+            <li>Improved clustering techniques for better grouping</li>
+            <li>Automated model retraining with new datasets</li>
+            <li>Support for additional academic parameters</li>
+        </ul>
+    </div>
+    """, unsafe_allow_html=True)
+
+    c2.markdown("""
+    <div class="card" style="text-align:left">
+        <h4>👥 User & System Enhancements</h4>
+        <ul class="sub">
+            <li>Role-based access for Admin, Faculty, and Students</li>
+            <li>Mobile-responsive user interface</li>
+            <li>Institution-level performance comparison</li>
+            <li>Personalized learning recommendations</li>
+        </ul>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    # -------- FOOTER --------
+    st.markdown("""
+    <div class="card" style="text-align:center">
+        StudyTrack is designed to evolve into a complete AI-driven academic analytics platform<br>
+        <b>Scalable • Intelligent • Industry-Ready</b>
+    </div>
+    """, unsafe_allow_html=True)
+
+
